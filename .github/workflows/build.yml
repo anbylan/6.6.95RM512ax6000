@@ -53,10 +53,32 @@ jobs:
           echo "===== 确认内核版本 ====="
           head -2 include/kernel-6.6
 
-      - name: Update feeds
+      - name: Update feeds (locked to verified commits)
         working-directory: openwrt
         run: |
+          # ★★★ 关键：先 update 拉下仓库，再把每个 feed 固定到已验证的 commit。
+          #     不锁 feed 会拉到今天最新版 curl(8.23.0)+rustls，触发编译 rustc 1.94.1，
+          #     而该源码包缺 vendor/cc-1.2.28/Cargo.toml.orig 文件，导致 build 失败（1.5小时白等）。
+          #     固定到下列 commit（与本地成功编译完全一致）后，curl 不带 rustls，不编 rust。
           ./scripts/feeds update -a
+
+          pin_feed() {
+            local name="$1" sha="$2"
+            echo "===== 固定 feed: $name -> $sha ====="
+            git -C "feeds/$name" fetch --depth=1 origin "$sha" || return 1
+            git -C "feeds/$name" checkout -q FETCH_HEAD || return 1
+            git -C "feeds/$name" log -1 --format='%h %ci %s'
+          }
+
+          pin_feed packages  e68589d56f470a5d4a6edf3c1355824d2b818c93 || exit 1
+          pin_feed luci      cc142cd196d425d9f14f9c18f072913730b642ce || exit 1
+          pin_feed routing  6310a34d521da859ad577ab734afef85304c25d8 || exit 1
+          pin_feed telephony 695f4f4a733dfaf10922d24bf9dbdfd509b8a6d4 || exit 1
+          pin_feed istore   a97ace34f2da358a015b094d326bba2697697f2e || exit 1
+
+          echo "===== 确认 curl 无 rustls（无输出=正确，不会触发 rust 编译）====="
+          grep -ci rustls feeds/packages/net/curl/Config.in || true
+
           ./scripts/feeds install -a
 
       # 用本地已验证成功的完整配置（含 HNAT + 全部插件 + 中文）
@@ -94,9 +116,9 @@ jobs:
           fi
 
           # ★★★ iStore 应用商店（第三方源 linkease/istore，官方 feed 没有）
-          echo "===== 引入 iStore 源 ====="
-          echo 'src-git istore https://github.com/linkease/istore.git;main' >> feeds.conf.default
-          ./scripts/feeds update istore
+          #     注意：上面的 Update feeds 已把 istore 固定到验证过的 commit，
+          #     这里只做 install，不再 update，避免拉到新版引入意外依赖。
+          echo "===== 安装 iStore（已固定版本）====="
           ./scripts/feeds install -p istore luci-app-store
 
           cp ../config.seed .config
@@ -144,16 +166,20 @@ jobs:
         run: |
           export FORCE_UNSAFE_CONFIGURE=1
           set +e
-          echo "===== 首次编译：2 并行 + 详细输出 ====="
-          make -j2 V=s 2>&1 | tee build.log
+          # 不用 V=s：详细输出会刷出十几万行、被 GitHub 截断，反而看不到错误。
+          # 静默编译，出错时再打印日志尾部和错误关键词。
+          echo "===== 首次编译：2 并行 ====="
+          make -j2 2>&1 | tee build.log
           RC=${PIPESTATUS[0]}
           if [ "$RC" -ne 0 ]; then
             echo "===== 首次失败：单线程重试（避开内存不足） ====="
-            make -j1 V=s 2>&1 | tee -a build.log
+            make -j1 2>&1 | tee -a build.log
             RC=${PIPESTATUS[0]}
-            echo "===== 错误关键词汇总（病根在这里） ====="
-            grep -iE 'error:|fatal error:|Killed|No space|Error [0-9]' build.log | tail -60 || true
           fi
+          echo "===== 错误关键词汇总（病根在这里）====="
+          grep -iE 'error:|fatal error:|Killed|No space|Error [0-9]|failed to build' build.log | tail -60 || true
+          echo "===== 日志最后 40 行 ====="
+          tail -40 build.log
           echo "===== 编译退出码: $RC ====="
           echo "===== 实际产出的固件文件 ====="
           find bin/targets -type f \( -name '*.bin' -o -name '*.ubi' -o -name '*.itb' \) -exec ls -lh {} \; 2>/dev/null || true
