@@ -60,6 +60,10 @@ jobs:
           #     不锁 feed 会拉到今天最新版 curl(8.23.0)+rustls，触发编译 rustc 1.94.1，
           #     而该源码包缺 vendor/cc-1.2.28/Cargo.toml.orig 文件，导致 build 失败（1.5小时白等）。
           #     固定到下列 commit（与本地成功编译完全一致）后，curl 不带 rustls，不编 rust。
+          # ★★★ 必须先注册 istore 第三方源，否则 feeds/istore 目录不存在，
+          #     后面的 pin_feed istore 会报 "cannot change to 'feeds/istore'"。
+          #     仓库已从 linkease/istore 迁到 istoreos/istore（旧地址会 301）。
+          echo 'src-git istore https://github.com/istoreos/istore.git;main' >> feeds.conf.default
           ./scripts/feeds update -a
 
           pin_feed() {
@@ -70,8 +74,12 @@ jobs:
             git -C "feeds/$name" log -1 --format='%h %ci %s'
           }
 
+          # ★★★ 复刻目标机的 LuCI 版本戳 25.197.30224~af6a147：
+          #     af6a1472 提交于 2025-07-16 08:23:44 UTC（第197天/30224秒），
+          #     正是第二张图显示的戳。它与源码 6d9a475(2025-07-18) 同期配套。
+          #     换回此版本只为对齐显示；插件已逐个验证齐全，不影响功能。
           pin_feed packages  e68589d56f470a5d4a6edf3c1355824d2b818c93 || exit 1
-          pin_feed luci      cc142cd196d425d9f14f9c18f072913730b642ce || exit 1
+          pin_feed luci      af6a1472ccc1ef079447bcc007793b9cd1e7a9c7 || exit 1
           pin_feed routing  6310a34d521da859ad577ab734afef85304c25d8 || exit 1
           pin_feed telephony 695f4f4a733dfaf10922d24bf9dbdfd509b8a6d4 || exit 1
           pin_feed istore   a97ace34f2da358a015b094d326bba2697697f2e || exit 1
@@ -121,6 +129,14 @@ jobs:
           echo "===== 安装 iStore（已固定版本）====="
           ./scripts/feeds install -p istore luci-app-store
 
+          # ★★★ 复刻目标机的“固件版本”主串 r33349-6d9a475729：
+          #     getver.sh 的 try_version() 优先读源码根目录的 version 文件。
+          #     浅克隆算不出真实 revision(会变成 r0)，写入此文件即可稳定显示
+          #     目标机的 r33349-6d9a475729（与完整历史编译结果完全一致）。
+          echo 'r33349-6d9a475729' > version
+          echo "===== version 文件（固件版本主串）====="
+          cat version
+
           cp ../config.seed .config
           make defconfig
 
@@ -139,6 +155,12 @@ jobs:
             echo "CONFIG_PACKAGE_${p}=y" >> .config
           done
           make defconfig
+
+          # ★★★ 复刻目标机主机名 AX6000_512m（config_generate 默认值）
+          sed -i "s/hostname='ImmortalWrt'/hostname='AX6000_512m'/" \
+            package/base-files/files/bin/config_generate
+          echo "===== 确认默认主机名 ====="
+          grep "hostname='AX6000_512m'" package/base-files/files/bin/config_generate || true
 
           # ★★★ 6.6.95 版 LED 用原生驱动，不需要任何 colorfix 补丁
           echo "===== 确认无 LED 私货（应为无输出）====="
