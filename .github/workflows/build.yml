@@ -1,225 +1,165 @@
-name: Build Redmi AX6000 512MB (6.6.95 LED-normal)
+name: Build Redmi AX6000 (512M/2G) ImmortalWrt 24.10
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
 
 env:
-  REPO_URL: https://github.com/padavanonly/immortalwrt-mt798x-6.6
-  # ★★★ 锁定到 6.6.95 的 commit（2025-07-18，即当年灯正常的 r33349-6d9a475729）
-  #     不锁 commit 会拉分支最新代码（6.6.133），灯又变红。
-  COMMIT_SHA: 6d9a475729f233d8d6e2d24027b49d041399610e
+  REPO_URL: https://github.com
+  REPO_BRANCH: openwrt-24.10
+  TZ: Asia/Shanghai
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 300
+
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      # 云编译最常见失败原因是磁盘不足，先清理
-      - name: Free disk space
+      - name: Initialization environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          echo "===== 清理前 ====="
-          df -h /
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          docker image prune --all --force || true
-          echo "===== 清理后 ====="
-          df -h /
-
-      - name: Install build dependencies
-        run: |
+          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            build-essential clang flex bison g++ gawk gcc-multilib \
-            g++-multilib gettext git libncurses-dev libssl-dev \
-            python3 python3-pyelftools rsync swig unzip zlib1g-dev \
-            file wget xz-utils ccache libelf-dev
+          sudo apt-get -y install build-essential clang flex bison g++ gawk \
+          gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
+          python3-distutils rsync unzip zlib1g-dev file wget swig
 
-      # ★★★ 按完整 SHA 浅克隆单个 commit，确保编出来就是 6.6.95
-      #     GitHub 不接受按短 hash fetch，必须用完整 SHA（已本地验证可行）
-      - name: Clone ImmortalWrt source (locked to 6.6.95 commit)
+      - name: Clone source code
         run: |
-          mkdir openwrt
-          cd openwrt
-          git init
-          git remote add origin $REPO_URL
-          git fetch --depth=1 origin $COMMIT_SHA
-          git checkout -q FETCH_HEAD
-          echo "===== 确认已锁定 commit ====="
-          git log -1 --format='%H %ci %s'
-          echo "===== 确认内核版本 ====="
-          head -2 include/kernel-6.6
+          git clone --depth 1 -b $REPO_BRANCH $REPO_URL openwrt
+          ln -sf $(pwd)/openwrt $HOME/openwrt
 
-      - name: Update feeds (locked to verified commits)
-        working-directory: openwrt
+      - name: Add third-party feeds (OpenClash, MosDNS, OpenAppFilter, iStore, FileAssistant)
+        working-directory: ./openwrt
         run: |
-          # ★★★ 关键：先 update 拉下仓库，再把每个 feed 固定到已验证的 commit。
-          #     不锁 feed 会拉到今天最新版 curl(8.23.0)+rustls，触发编译 rustc 1.94.1，
-          #     而该源码包缺 vendor/cc-1.2.28/Cargo.toml.orig 文件，导致 build 失败（1.5小时白等）。
-          #     固定到下列 commit（与本地成功编译完全一致）后，curl 不带 rustls，不编 rust。
-          # ★★★ 必须先注册 istore 第三方源，否则 feeds/istore 目录不存在，
-          #     后面的 pin_feed istore 会报 "cannot change to 'feeds/istore'"。
-          #     仓库已从 linkease/istore 迁到 istoreos/istore（旧地址会 301）。
-          echo 'src-git istore https://github.com/istoreos/istore.git;main' >> feeds.conf.default
+          # 1. 添加 iStore 商店源
+          echo "src-git istore https://github.com" >> feeds.conf.default
+          
+          # 2. 更新并安装官方与 iStore feeds
           ./scripts/feeds update -a
-
-          pin_feed() {
-            local name="$1" sha="$2"
-            echo "===== 固定 feed: $name -> $sha ====="
-            git -C "feeds/$name" fetch --depth=1 origin "$sha" || return 1
-            git -C "feeds/$name" checkout -q FETCH_HEAD || return 1
-            git -C "feeds/$name" log -1 --format='%h %ci %s'
-          }
-
-          # ★★★ 复刻目标机的 LuCI 版本戳 25.197.30224~af6a147：
-          #     af6a1472 提交于 2025-07-16 08:23:44 UTC（第197天/30224秒），
-          #     正是第二张图显示的戳。它与源码 6d9a475(2025-07-18) 同期配套。
-          #     换回此版本只为对齐显示；插件已逐个验证齐全，不影响功能。
-          pin_feed packages  e68589d56f470a5d4a6edf3c1355824d2b818c93 || exit 1
-          pin_feed luci      af6a1472ccc1ef079447bcc007793b9cd1e7a9c7 || exit 1
-          pin_feed routing  6310a34d521da859ad577ab734afef85304c25d8 || exit 1
-          pin_feed telephony 695f4f4a733dfaf10922d24bf9dbdfd509b8a6d4 || exit 1
-          pin_feed istore   a97ace34f2da358a015b094d326bba2697697f2e || exit 1
-
-          echo "===== 确认 curl 无 rustls（无输出=正确，不会触发 rust 编译）====="
-          grep -ci rustls feeds/packages/net/curl/Config.in || true
-
           ./scripts/feeds install -a
 
-      # 用本地已验证成功的完整配置（含 HNAT + 全部插件 + 中文）
-      # 关键：config.seed 必须和 build.yml 一起放在仓库同一个目录层级
-      - name: Generate config
-        working-directory: openwrt
+          # 3. 拉取应用过滤 (OpenAppFilter)
+          git clone --depth 1 https://github.com package/OpenAppFilter
+
+          # 4. 拉取 OpenClash
+          git clone --depth 1 --filter=blob:none --sparse https://github.com package/luci-app-openclash
+          cd package/luci-app-openclash && git sparse-checkout set luci-app-openclash && cd ../..
+
+          # 5. 拉取最新版 MosDNS (v5)
+          rm -rf feeds/packages/net/mosdns feeds/luci/applications/luci-app-mosdns
+          git clone --depth 1 https://github.com -b v5 package/mosdns
+          git clone --depth 1 https://github.com package/v2ray-geodata
+
+          # 6. 拉取 Argon 主题与主题管理
+          git clone --depth 1 https://github.com package/luci-theme-argon
+          git clone --depth 1 https://github.com package/luci-app-argon-config
+
+          # 7. 拉取轻量级网页文件管理 (FileAssistant)
+          git clone --depth 1 --filter=blob:none --sparse https://github.com package/small-tmp
+          cd package/small-tmp && git sparse-checkout set luci-app-fileassistant && cd ../..
+          mv package/small-tmp/luci-app-fileassistant package/luci-app-fileassistant
+          rm -rf package/small-tmp
+
+      - name: Generate .config for Redmi AX6000 (512M/2G)
+        working-directory: ./openwrt
         run: |
-          # ★★★ 512M NAND 硬改关键：官方默认 ubi 分区只有 0x6e00000(110MB)，
-          #     必须改成 0x1ea00000(490MB) 才能匹配 512M 闪存 + U-Boot 的 490m 布局。
-          #     不改这一步，固件刷进去内核挂载不了 rootfs，表现为"刷完起不来"。
-          DTS="target/linux/mediatek/dts/mt7986a-xiaomi-redmi-router-ax6000-ubootmod.dts"
-          echo "===== DTS 修改前 ====="
-          grep -A2 'partition@600000' "$DTS"
-          sed -i 's/reg = <0x600000 0x6e00000>/reg = <0x600000 0x1ea00000>/' "$DTS"
-          echo "===== DTS 修改后（应为 0x1ea00000）====="
-          grep -A2 'partition@600000' "$DTS"
+          cat << 'EOF' > .config
+          # 1. 目标机型：红米 AX6000 (ubootmod 布局，支持 512M 闪存与 2G 内存)
+          CONFIG_TARGET_mediatek=y
+          CONFIG_TARGET_mediatek_filogic=y
+          CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000-ubootmod=y
 
-          # ★★★ 2G 运存关键：官方 ax6000 DTS 内存按原厂 512MB(0x20000000) 写，
-          #     硬改成 2G 后要改成 0x80000000。此写法与源码内 2G 机型
-          #     (mt7986a-supergateway-s20-common.dtsi) 完全一致，安全。
-          DTSI="target/linux/mediatek/dts/mt7986a-xiaomi-redmi-router-ax6000.dtsi"
-          echo "===== 内存 DTSI 修改前 ====="
-          grep -A2 'memory {' "$DTSI" | head -3
-          sed -i 's/reg = <0 0x40000000 0 0x20000000>/reg = <0 0x40000000 0 0x80000000>/' "$DTSI"
-          echo "===== 内存 DTSI 修改后（应为 0x80000000 = 2G）====="
-          grep -A2 'memory {' "$DTSI" | head -3
+          # 2. 扩容与分区设置 (充分利用 512M 闪存)
+          CONFIG_TARGET_ROOTFS_PARTSIZE=256
 
-          # 设 Argon 为默认主题 + 简体中文（原 diy-part2.sh 的功能，脚本不跑故移到这里）
-          LUCI_CFG="feeds/luci/modules/luci-base/root/etc/config/luci"
-          if [ -f "$LUCI_CFG" ]; then
-            sed -i 's#option mediaurlbase.*#option mediaurlbase /luci-static/argon#' "$LUCI_CFG"
-            sed -i 's#option lang.*#option lang zh_Hans#' "$LUCI_CFG"
-            echo "已设默认主题 Argon + 中文"
-            grep -E 'mediaurlbase|option lang' "$LUCI_CFG"
-          fi
+          # 3. 基础系统与中文语言包
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-ssl-openssl=y
+          CONFIG_PACKAGE_luci-compat=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_htop=y
+          CONFIG_PACKAGE_ttyd=y
 
-          # ★★★ iStore 应用商店（第三方源 linkease/istore，官方 feed 没有）
-          #     注意：上面的 Update feeds 已把 istore 固定到验证过的 commit，
-          #     这里只做 install，不再 update，避免拉到新版引入意外依赖。
-          echo "===== 安装 iStore（已固定版本）====="
-          ./scripts/feeds install -p istore luci-app-store
+          # 4. 网络加速 (联发科硬件 NAT / TurboACC)
+          CONFIG_PACKAGE_luci-app-turboacc=y
+          CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_OFFLOADING=y
+          CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_BBR_CCA=y
 
-          # ★★★ 复刻目标机的“固件版本”主串 r33349-6d9a475729：
-          #     getver.sh 的 try_version() 优先读源码根目录的 version 文件。
-          #     浅克隆算不出真实 revision(会变成 r0)，写入此文件即可稳定显示
-          #     目标机的 r33349-6d9a475729（与完整历史编译结果完全一致）。
-          echo 'r33349-6d9a475729' > version
-          echo "===== version 文件（固件版本主串）====="
-          cat version
+          # 5. UPnP 端口自动映射
+          CONFIG_PACKAGE_luci-app-upnp=y
 
-          cp ../config.seed .config
+          # 6. 应用过滤 (OpenAppFilter)
+          CONFIG_PACKAGE_luci-app-oaf=y
+          CONFIG_PACKAGE_appfilter=y
+          CONFIG_PACKAGE_kmod-oaf=y
+
+          # 7. OpenClash 及必要内核依赖
+          CONFIG_PACKAGE_luci-app-openclash=y
+          CONFIG_PACKAGE_dnsmasq-full=y
+          # CONFIG_PACKAGE_dnsmasq is not set
+          CONFIG_PACKAGE_kmod-nft-tproxy=y
+          CONFIG_PACKAGE_kmod-inet-diag=y
+          CONFIG_PACKAGE_iptables-mod-tproxy=y
+          CONFIG_PACKAGE_iptables-mod-extra=y
+          CONFIG_PACKAGE_ruby=y
+          CONFIG_PACKAGE_ruby-yaml=y
+          CONFIG_PACKAGE_unzip=y
+
+          # 8. MosDNS
+          CONFIG_PACKAGE_luci-app-mosdns=y
+
+          # 9. 文件管理 (网页端文件助手 + FileBrowser)
+          CONFIG_PACKAGE_luci-app-fileassistant=y
+          CONFIG_PACKAGE_luci-app-filebrowser=y
+
+          # 10. iStore 应用商店
+          CONFIG_PACKAGE_luci-app-store=y
+
+          # 11. 主题与主题管理 (Argon + 配置面板)
+          CONFIG_PACKAGE_luci-theme-argon=y
+          CONFIG_PACKAGE_luci-app-argon-config=y
+          EOF
+
+          # 自动补全所有依赖项
           make defconfig
 
-          # ★★★ 强制启用新增包（不依赖 config.seed 新旧，避免旧 seed 里写成 is not set）
-          echo "===== 强制启用新增包 ====="
-          for p in \
-            luci-app-filemanager \
-            luci-i18n-filemanager-zh-cn \
-            luci-app-autoreboot \
-            luci-i18n-autoreboot-zh-cn \
-            luci-app-openclash \
-            luci-app-store luci-lib-taskd luci-lib-xterm taskd \
-            ip-full kmod-tun ca-bundle; do
-            sed -i "/^# CONFIG_PACKAGE_${p} is not set/d" .config
-            sed -i "/^CONFIG_PACKAGE_${p}=/d" .config
-            echo "CONFIG_PACKAGE_${p}=y" >> .config
-          done
-          make defconfig
+      - name: Set Default IP (192.168.6.1) & LED Rules
+        working-directory: ./openwrt
+        run: |
+          mkdir -p files/etc/uci-defaults
+          cat << 'EOF' > files/etc/uci-defaults/99-custom-settings
+          # 设置默认后台管理地址为 192.168.6.1
+          uci set network.lan.ipaddr='192.168.6.1'
+          uci commit network
 
-          # ★★★ 复刻目标机主机名 AX6000_512m（config_generate 默认值）
-          sed -i "s/hostname='ImmortalWrt'/hostname='AX6000_512m'/" \
-            package/base-files/files/bin/config_generate
-          echo "===== 确认默认主机名 ====="
-          grep "hostname='AX6000_512m'" package/base-files/files/bin/config_generate || true
+          # 配置红米 AX6000 系统指示灯（正常运行时蓝色常亮）
+          uci set system.led_sys=led
+          uci set system.led_sys.name='System Status'
+          uci set system.led_sys.sysfs='blue:status'
+          uci set system.led_sys.trigger='default-on'
+          uci commit system
 
-          # ★★★ 6.6.95 版 LED 用原生驱动，不需要任何 colorfix 补丁
-          echo "===== 确认无 LED 私货（应为无输出）====="
-          find package/base-files/files/etc -iname '*colorfix*' -o -iname '01_leds.bak*' 2>/dev/null || true
-
-          echo "===== 确认机型已选中 ====="
-          grep 'DEVICE_xiaomi_redmi-router-ax6000-ubootmod' .config || true
-          echo "===== 确认 HNAT 与插件 ====="
-          grep -E 'kmod-mediatek_hnat|luci-app-smartdns|luci-app-upnp|luci-theme-argon' .config || true
-          echo "===== 确认新增包本次全部保留（缺一会有 !!! 警告）====="
-          for p in luci-app-filemanager luci-app-autoreboot luci-app-openclash luci-app-store; do
-            if grep -q "CONFIG_PACKAGE_${p}=y" .config; then
-              echo "OK   $p"
-            else
-              echo "!!! 缺失 $p !!!"
-            fi
-          done
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/99-custom-settings
 
       - name: Download packages
-        working-directory: openwrt
-        run: make -j$(nproc) download
+        working-directory: ./openwrt
+        run: make download -j$(nproc)
 
       - name: Compile firmware
-        working-directory: openwrt
-        run: |
-          export FORCE_UNSAFE_CONFIGURE=1
-          set +e
-          # 不用 V=s：详细输出会刷出十几万行、被 GitHub 截断，反而看不到错误。
-          # 静默编译，出错时再打印日志尾部和错误关键词。
-          echo "===== 首次编译：2 并行 ====="
-          make -j2 2>&1 | tee build.log
-          RC=${PIPESTATUS[0]}
-          if [ "$RC" -ne 0 ]; then
-            echo "===== 首次失败：单线程重试（避开内存不足） ====="
-            make -j1 2>&1 | tee -a build.log
-            RC=${PIPESTATUS[0]}
-          fi
-          echo "===== 错误关键词汇总（病根在这里）====="
-          grep -iE 'error:|fatal error:|Killed|No space|Error [0-9]|failed to build' build.log | tail -60 || true
-          echo "===== 日志最后 40 行 ====="
-          tail -40 build.log
-          echo "===== 编译退出码: $RC ====="
-          echo "===== 实际产出的固件文件 ====="
-          find bin/targets -type f \( -name '*.bin' -o -name '*.ubi' -o -name '*.itb' \) -exec ls -lh {} \; 2>/dev/null || true
-          exit $RC
+        working-directory: ./openwrt
+        run: make -j$(nproc) V=s
 
-      # 无论成功失败都打印磁盘，方便排查
-      - name: Show disk usage
-        if: always()
-        run: df -h /
-
-      - name: Upload firmware
+      - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: AX6000-firmware-6.6.95
-          path: |
-            openwrt/bin/targets/mediatek/filogic/*.bin
-            openwrt/bin/targets/mediatek/filogic/*.ubi
-            openwrt/bin/targets/mediatek/filogic/*.itb
-            openwrt/bin/targets/mediatek/filogic/*.img
-          if-no-files-found: warn
-          retention-days: 7
+          name: Redmi-AX6000-512M-ImmortalWrt-24.10
+          path: openwrt/bin/targets/mediatek/filogic/*xiaomi_redmi-router-ax6000-ubootmod*
