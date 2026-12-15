@@ -156,7 +156,7 @@ jobs:
 
       - name: Compile firmware
         working-directory: ./openwrt
-        run: make -j$(nproc) V=s
+        run: make -j$(nproc) || make -j1 V=s
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
