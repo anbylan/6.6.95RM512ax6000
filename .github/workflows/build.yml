@@ -44,23 +44,29 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-          # 3. 拉取应用过滤 (OpenAppFilter)
-          git clone --depth 1 "${GH_HOST}/destan19/OpenAppFilter.git" package/OpenAppFilter
+          # 3. 替换最新版 Golang (sbwml 官方要求 1.25+，指定 26.x 分支)
+          rm -rf feeds/packages/lang/golang
+          git clone --depth 1 "${GH_HOST}/sbwml/packages_lang_golang.git" -b 26.x feeds/packages/lang/golang
 
-          # 4. 拉取 OpenClash
-          git clone --depth 1 --filter=blob:none --sparse "${GH_HOST}/vernesong/OpenClash.git" package/luci-app-openclash
-          cd package/luci-app-openclash && git sparse-checkout set luci-app-openclash && cd ../..
-
-          # 5. 拉取最新版 MosDNS (v5)
+          # 4. 彻底清理官方旧版 MosDNS 与软链接，拉取最新版 MosDNS (v5)
           rm -rf feeds/packages/net/mosdns feeds/luci/applications/luci-app-mosdns
+          rm -rf package/feeds/packages/mosdns package/feeds/luci/luci-app-mosdns
+          rm -rf feeds/packages/net/v2ray-geodata package/feeds/packages/v2ray-geodata
           git clone --depth 1 "${GH_HOST}/sbwml/luci-app-mosdns.git" -b v5 package/mosdns
           git clone --depth 1 "${GH_HOST}/sbwml/v2ray-geodata.git" package/v2ray-geodata
 
-          # 6. 拉取 Argon 主题与主题管理
+          # 5. 拉取应用过滤 (OpenAppFilter)
+          git clone --depth 1 "${GH_HOST}/destan19/OpenAppFilter.git" package/OpenAppFilter
+
+          # 6. 拉取 OpenClash
+          git clone --depth 1 --filter=blob:none --sparse "${GH_HOST}/vernesong/OpenClash.git" package/luci-app-openclash
+          cd package/luci-app-openclash && git sparse-checkout set luci-app-openclash && cd ../..
+
+          # 7. 拉取 Argon 主题与主题管理
           git clone --depth 1 "${GH_HOST}/jerrykuku/luci-theme-argon.git" package/luci-theme-argon
           git clone --depth 1 "${GH_HOST}/jerrykuku/luci-app-argon-config.git" package/luci-app-argon-config
 
-          # 7. 拉取轻量级网页文件管理 (FileAssistant)
+          # 8. 拉取轻量级网页文件管理 (FileAssistant)
           git clone --depth 1 --filter=blob:none --sparse "${GH_HOST}/kenzok8/small-package.git" package/small-tmp
           cd package/small-tmp && git sparse-checkout set luci-app-fileassistant && cd ../..
           mv package/small-tmp/luci-app-fileassistant package/luci-app-fileassistant
