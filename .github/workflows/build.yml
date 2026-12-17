@@ -24,74 +24,85 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
           sudo apt-get update
           sudo apt-get -y install build-essential clang flex bison g++ gawk \
           gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
           python3-distutils rsync unzip zlib1g-dev file wget swig
+          sudo apt-get clean
 
       - name: Clone 237 source code
         run: |
           git clone --depth 1 -b $REPO_BRANCH "${GH_HOST}/${REPO_PATH}" openwrt
           ln -sf $(pwd)/openwrt $HOME/openwrt
 
-      - name: Patch DTS for 512M Flash Layout (490MB UBI)
+      - name: Patch DTS & Image Size for 512M Flash Layout (490MB UBI)
         working-directory: ./openwrt
         run: |
-          # 自动查找所有红米 AX6000 设备树文件并将 110MB(0x6e00000) 扩展为 490MB(0x1ea00000)
+          # 1. 修改所有 AX6000 设备树的 UBI 分区大小为 490MB (0x1ea00000)
           DTS_FILES=$(find target/linux/mediatek/ -name "*ax6000*.dts")
           echo "Found DTS files: $DTS_FILES"
           for f in $DTS_FILES; do
             sed -i -E 's/(reg = <0x0*600000 )0x0*6e00000>/\10x1ea00000>/g' "$f"
           done
-          # 强校验：确认至少有一个 ax6000 设备树已成功写入 0x1ea00000
           grep -rn "0x1ea00000" target/linux/mediatek/ || { echo "ERROR: 512M DTS patch failed!"; exit 1; }
 
-      - name: Add third-party feeds (OpenClash, OpenAppFilter, iStore, FileAssistant, Argon)
+          # 2. 同步放宽 filogic.mk 中红米 AX6000 的镜像最大体积限制
+          sed -i -E '/redmi-router-ax6000/,/endef/ s/IMAGE_SIZE := [0-9]+k/IMAGE_SIZE := 491520k/g' target/linux/mediatek/image/filogic.mk
+
+      - name: Add third-party feeds (Latest OpenAppFilter, OpenClash, iStore, FileAssistant, Argon)
         working-directory: ./openwrt
         run: |
           # 1. 添加 iStore 商店源
           echo "src-git istore ${GH_HOST}/linkease/istore.git;main" >> feeds.conf.default
           
-          # 2. 更新并安装官方与 iStore feeds
+          # 2. 更新官方与 iStore feeds
           ./scripts/feeds update -a
-          ./scripts/feeds install -a
 
-          # 3. 拉取应用过滤 (OpenAppFilter)
-          git clone --depth 1 "${GH_HOST}/destan19/OpenAppFilter.git" package/OpenAppFilter
+          # 3. 安全清理 feeds 中可能存在的旧版 OAF 源码目录
+          rm -rf feeds/*/*oaf* feeds/*/*appfilter* package/feeds/*/*oaf* package/feeds/*/*appfilter*
 
-          # 4. 拉取 OpenClash
+          # 4. 拉取最新主线 OpenAppFilter 并平铺到 package/ 根目录
+          git clone --depth 1 "${GH_HOST}/destan19/OpenAppFilter.git" tmp-oaf
+          rm -rf tmp-oaf/.git tmp-oaf/README* tmp-oaf/LICENSE tmp-oaf/docs
+          cp -rf tmp-oaf/* package/
+          rm -rf tmp-oaf
+
+          # 5. 拉取 OpenClash
           git clone --depth 1 --filter=blob:none --sparse "${GH_HOST}/vernesong/OpenClash.git" package/luci-app-openclash
           cd package/luci-app-openclash && git sparse-checkout set luci-app-openclash && cd ../..
 
-          # 5. 拉取 Argon 主题与主题管理
+          # 6. 拉取 Argon 主题与主题管理
           git clone --depth 1 "${GH_HOST}/jerrykuku/luci-theme-argon.git" package/luci-theme-argon
           git clone --depth 1 "${GH_HOST}/jerrykuku/luci-app-argon-config.git" package/luci-app-argon-config
 
-          # 6. 拉取轻量级网页文件管理 (FileAssistant)
+          # 7. 拉取轻量级网页文件管理 (FileAssistant)
           git clone --depth 1 --filter=blob:none --sparse "${GH_HOST}/kenzok8/small-package.git" package/small-tmp
           cd package/small-tmp && git sparse-checkout set luci-app-fileassistant && cd ../..
           mv package/small-tmp/luci-app-fileassistant package/luci-app-fileassistant
           rm -rf package/small-tmp
 
+          # 8. 安装所有 feeds 索引（强制覆盖确保新版 OAF 优先级最高）
+          ./scripts/feeds install -a -f
+
       - name: Generate .config based on 237 AX6000 defconfig
         working-directory: ./openwrt
         run: |
-          # 1. 检查并继承 237 源码自带的红米 AX6000 闭源驱动预设配置
           test -f defconfig/mt7986-ax6000.config || { echo "ERROR: defconfig/mt7986-ax6000.config not found!"; exit 1; }
           cp -f defconfig/mt7986-ax6000.config .config
 
-          # 2. 清理原配置中的默认 dnsmasq，防止与 OpenClash 所需的 dnsmasq-full 冲突
+          # 清理默认 dnsmasq 防止与 dnsmasq-full 冲突
           sed -i '/CONFIG_PACKAGE_dnsmasq/d' .config
 
-          # 3. 追加自定义功能与插件配置（无 MosDNS，无开源 TurboACC 防冲突）
-          cat << 'EOF' >> .config
-
-          # 基础系统工具与中文语言包
+          # 生成独立自定义配置块
+          cat << 'EOF' > custom.config
+          # 基础系统工具、大分区挂载与中文语言包
           CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_block-mount=y
           CONFIG_PACKAGE_luci=y
           CONFIG_PACKAGE_luci-ssl-openssl=y
           CONFIG_PACKAGE_luci-compat=y
+          CONFIG_PACKAGE_luci-lib-base=y
           CONFIG_PACKAGE_curl=y
           CONFIG_PACKAGE_htop=y
           CONFIG_PACKAGE_ttyd=y
@@ -99,9 +110,8 @@ jobs:
           # UPnP 端口自动映射
           CONFIG_PACKAGE_luci-app-upnp=y
 
-          # 应用过滤 (OpenAppFilter)
+          # 最新版应用过滤 (OpenAppFilter)
           CONFIG_PACKAGE_luci-app-oaf=y
-          CONFIG_PACKAGE_appfilter=y
           CONFIG_PACKAGE_kmod-oaf=y
 
           # OpenClash 及必要内核依赖
@@ -116,9 +126,8 @@ jobs:
           CONFIG_PACKAGE_ruby-yaml=y
           CONFIG_PACKAGE_unzip=y
 
-          # 文件管理 (网页端文件助手 + FileBrowser)
+          # 网页端文件助手
           CONFIG_PACKAGE_luci-app-fileassistant=y
-          CONFIG_PACKAGE_luci-app-filebrowser=y
 
           # iStore 应用商店
           CONFIG_PACKAGE_luci-app-store=y
@@ -128,27 +137,75 @@ jobs:
           CONFIG_PACKAGE_luci-app-argon-config=y
           EOF
 
-          # 自动补全所有依赖项
+          sed -i 's/^[[:space:]]*//' custom.config
+          cat custom.config >> .config
+          rm -f custom.config
+
+          # 生成官方包索引后，从 tmp/.packageinfo 精确提取已展开的新版 OAF 所有真实包名
+          make defconfig
+          OAF_REAL_PKGS=$(grep -E "^Package: (.*oaf.*|.*appfilter.*)" tmp/.packageinfo | awk '{print $2}' | sort -u)
+          echo "Resolved real OAF packages from packageinfo: $OAF_REAL_PKGS"
+          for pkg in $OAF_REAL_PKGS; do
+            echo "CONFIG_PACKAGE_${pkg}=y" >> .config
+          done
+
+          # 再次自动补全所有依赖项
           make defconfig
 
-      - name: Set Default IP (192.168.6.1) & LED Rules
+          # 强校验：确认最新版 kmod-oaf 与 luci-app-oaf 均已成功入选
+          grep "^CONFIG_PACKAGE_kmod-oaf=y" .config || { echo "ERROR: kmod-oaf not enabled!"; exit 1; }
+          grep "^CONFIG_PACKAGE_luci-app-oaf=y" .config || { echo "ERROR: luci-app-oaf not enabled!"; exit 1; }
+
+      - name: Set Default IP (192.168.6.1), Disable HNAT/WED for OAF & LED Rules
         working-directory: ./openwrt
         run: |
           mkdir -p files/etc/uci-defaults
           cat << 'EOF' > files/etc/uci-defaults/99-custom-settings
-          # 设置默认后台管理地址为 192.168.6.1
+          #!/bin/sh
+
+          # 1. 设置默认后台管理地址为 192.168.6.1
           uci set network.lan.ipaddr='192.168.6.1'
           uci commit network
 
-          # 配置红米 AX6000 系统指示灯（正常运行时蓝色常亮）
-          uci set system.led_sys=led
-          uci set system.led_sys.name='System Status'
-          uci set system.led_sys.sysfs='blue:status'
-          uci set system.led_sys.trigger='default-on'
-          uci commit system
+          # 2. 全面并永久关闭联发科闭源 HNAT/WED 硬件加速及流控，防止重启后模块自动复活绕过 OAF
+          if uci -q get mtkhnat.@global[0] >/dev/null; then
+            uci set mtkhnat.@global[0].enable='0'
+            uci set mtkhnat.@global[0].wed_enable='0'
+            uci commit mtkhnat
+          fi
+          if uci -q get mtkhnat.main >/dev/null; then
+            uci set mtkhnat.main.enable='0'
+            uci set mtkhnat.main.wed_enable='0'
+            uci commit mtkhnat
+          fi
+          [ -x /etc/init.d/mtkhnat ] && /etc/init.d/mtkhnat disable
+          sed -i 's/^mtkhnat/#mtkhnat/g' /etc/modules.d/* 2>/dev/null || true
+          [ -d /sys/module/mtkhnat ] && rmmod mtkhnat 2>/dev/null || true
+
+          if uci -q get turboacc.config >/dev/null; then
+            uci set turboacc.config.hw_flow='0'
+            uci set turboacc.config.sw_flow='0'
+            uci commit turboacc
+          fi
+          if uci -q get firewall.@defaults[0].flow_offloading_hw >/dev/null; then
+            uci set firewall.@defaults[0].flow_offloading='0'
+            uci set firewall.@defaults[0].flow_offloading_hw='0'
+            uci commit firewall
+          fi
+
+          # 3. 安全配置蓝灯常亮（自动检测实际 sysfs 节点名）
+          BLUE_LED=$(ls /sys/class/leds/ | grep -i "blue" | head -n 1)
+          if [ -n "$BLUE_LED" ]; then
+            uci set system.led_sys=led
+            uci set system.led_sys.name='System Status'
+            uci set system.led_sys.sysfs="$BLUE_LED"
+            uci set system.led_sys.trigger='default-on'
+            uci commit system
+          fi
 
           exit 0
           EOF
+          sed -i 's/^[[:space:]]*//' files/etc/uci-defaults/99-custom-settings
           chmod +x files/etc/uci-defaults/99-custom-settings
 
       - name: Download packages
